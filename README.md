@@ -1,6 +1,6 @@
 # Clan Sound
 
-Plays a sound of your choice whenever a clan chat message arrives.
+Plays a sound whenever a clan chat message comes in.
 
 ## How to use
 
