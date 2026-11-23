@@ -13,7 +13,7 @@ public class ClanSoundPanel extends PluginPanel
 {
 	private final JLabel status = new JLabel();
 
-	public ClanSoundPanel(Runnable onChoose, Runnable onTest)
+	public ClanSoundPanel(Runnable onChoose, Runnable onTest, Runnable onReset)
 	{
 		super(false);
 		setLayout(new BorderLayout());
@@ -27,17 +27,21 @@ public class ClanSoundPanel extends PluginPanel
 		JButton test = new JButton("Test sound");
 		test.addActionListener(e -> onTest.run());
 
+		JButton reset = new JButton("Reset to default sound");
+		reset.addActionListener(e -> onReset.run());
+
 		content.add(choose);
 		content.add(test);
+		content.add(reset);
 		content.add(status);
 		add(content, BorderLayout.NORTH);
 
-		setHasSound(false);
+		setCustomSound(false);
 	}
 
-	public void setHasSound(boolean hasSound)
+	public void setCustomSound(boolean custom)
 	{
-		status.setText(hasSound ? "Sound loaded" : "No sound chosen yet");
+		status.setText(custom ? "Using your own sound" : "Using the default sound");
 	}
 
 	public void showError(String message)

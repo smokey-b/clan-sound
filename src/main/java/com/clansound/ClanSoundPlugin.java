@@ -34,6 +34,7 @@ import net.runelite.client.util.Text;
 public class ClanSoundPlugin extends Plugin
 {
 	private static final String SOUND_FILE_NAME = "custom.wav";
+	private static final String DEFAULT_SOUND_PATH = "/default_sound.wav";
 
 	@Inject
 	private ClanSoundConfig config;
@@ -57,7 +58,7 @@ public class ClanSoundPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		panel = new ClanSoundPanel(this::chooseSound, this::testSound);
+		panel = new ClanSoundPanel(this::chooseSound, this::testSound, this::resetSound);
 
 		navButton = NavigationButton.builder()
 			.tooltip("Clan Sound")
@@ -137,8 +138,8 @@ public class ClanSoundPlugin extends Plugin
 		{
 			if (!play())
 			{
-				showError("No sound is loaded, or it could not be played. "
-					+ "Choose a standard WAV file and try again.");
+				showError("The sound could not be played. If you chose your own file, "
+					+ "try a standard WAV file.");
 			}
 		});
 	}
@@ -168,7 +169,7 @@ public class ClanSoundPlugin extends Plugin
 		{
 			if (panel != null)
 			{
-				panel.setHasSound(true);
+				panel.setCustomSound(true);
 			}
 		});
 
@@ -196,7 +197,7 @@ public class ClanSoundPlugin extends Plugin
 		{
 			if (panel != null)
 			{
-				panel.setHasSound(found);
+				panel.setCustomSound(found);
 			}
 		});
 	}
@@ -205,12 +206,6 @@ public class ClanSoundPlugin extends Plugin
 	{
 		try
 		{
-			Filepath file = getPluginDirectory().joinSegment(SOUND_FILE_NAME);
-			if (!file.isFile())
-			{
-				return false;
-			}
-
 			float volume = config.volume() / 100f;
 			if (volume <= 0f)
 			{
@@ -218,7 +213,15 @@ public class ClanSoundPlugin extends Plugin
 			}
 
 			float gain = (float) (20.0 * Math.log10(volume));
-			audioPlayer.play(file, gain);
+			Filepath file = getPluginDirectory().joinSegment(SOUND_FILE_NAME);
+			if (file.isFile())
+			{
+				audioPlayer.play(file, gain);
+			}
+			else
+			{
+				audioPlayer.play(ClanSoundPlugin.class, DEFAULT_SOUND_PATH, gain);
+			}
 			return true;
 		}
 		catch (Exception e)
@@ -226,6 +229,31 @@ public class ClanSoundPlugin extends Plugin
 			log.debug("Could not play the sound", e);
 			return false;
 		}
+	}
+
+	private void resetSound()
+	{
+		executor.execute(() ->
+		{
+			try
+			{
+				getPluginDirectory().joinSegment(SOUND_FILE_NAME).deleteIfExists();
+			}
+			catch (IOException e)
+			{
+				log.warn("Could not remove the custom sound", e);
+				showError("Your own sound could not be removed.");
+				return;
+			}
+
+			SwingUtilities.invokeLater(() ->
+			{
+				if (panel != null)
+				{
+					panel.setCustomSound(false);
+				}
+			});
+		});
 	}
 
 	private boolean onCooldown()
