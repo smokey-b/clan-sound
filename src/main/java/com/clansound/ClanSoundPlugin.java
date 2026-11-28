@@ -16,6 +16,7 @@ import net.runelite.api.events.ChatMessage;
 import net.runelite.client.audio.AudioPlayer;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
@@ -27,17 +28,17 @@ import net.runelite.client.util.Text;
 @Slf4j
 @PluginDescriptor(
 	name = "Clan Sound",
-	description = "Plays a custom sound when a clan chat message arrives",
-	tags = {"clan", "sound", "audio", "notification"},
+	description = "Plays custom sounds when clan chat messages and clan announcements arrive",
+	tags = {"clan", "sound", "audio", "notification", "announcement"},
 	internalName = "clan-sound"
 )
 public class ClanSoundPlugin extends Plugin
 {
-	private static final String SOUND_FILE_NAME = "custom.wav";
-	private static final String DEFAULT_SOUND_PATH = "/default_sound.wav";
-
 	@Inject
 	private ClanSoundConfig config;
+
+	@Inject
+	private ConfigManager configManager;
 
 	@Inject
 	private ClientToolbar clientToolbar;
@@ -58,7 +59,8 @@ public class ClanSoundPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		panel = new ClanSoundPanel(this::chooseSound, this::testSound, this::resetSound);
+		panel = new ClanSoundPanel(this::chooseSound, this::testSound, this::resetSound, this::saveVolume);
+		panel.setVolume(config.volume());
 
 		navButton = NavigationButton.builder()
 			.tooltip("Clan Sound")
@@ -82,25 +84,55 @@ public class ClanSoundPlugin extends Plugin
 	@Subscribe
 	public void onChatMessage(ChatMessage event)
 	{
-		ChatMessageType type = event.getType();
-		if (type != ChatMessageType.CLAN_CHAT
-			&& type != ChatMessageType.CLAN_GUEST_CHAT)
-		{
-			return;
-		}
-
-		if (config.ignoreOwnMessages() && isOwnMessage(event))
-		{
-			return;
-		}
-
-		if (onCooldown())
+		SoundType sound = soundFor(event);
+		if (sound == null || onCooldown())
 		{
 			return;
 		}
 
 		// play() reads from disk, so keep it off the client thread
-		executor.execute(this::play);
+		executor.execute(() -> play(sound));
+	}
+
+	@Subscribe
+	public void onConfigChanged(ConfigChanged event)
+	{
+		if (!ClanSoundConfig.GROUP.equals(event.getGroup())
+			|| !ClanSoundConfig.VOLUME_KEY.equals(event.getKey()))
+		{
+			return;
+		}
+
+		// keep the panel slider in step when the volume is changed in the config panel
+		int volume = config.volume();
+		SwingUtilities.invokeLater(() ->
+		{
+			if (panel != null)
+			{
+				panel.setVolume(volume);
+			}
+		});
+	}
+
+	private SoundType soundFor(ChatMessage event)
+	{
+		ChatMessageType type = event.getType();
+		if (type == ChatMessageType.CLAN_CHAT || type == ChatMessageType.CLAN_GUEST_CHAT)
+		{
+			if (config.ignoreOwnMessages() && isOwnMessage(event))
+			{
+				return null;
+			}
+			return SoundType.CHAT;
+		}
+
+		if (config.announcements()
+			&& (type == ChatMessageType.CLAN_MESSAGE || type == ChatMessageType.CLAN_GUEST_MESSAGE))
+		{
+			return SoundType.ANNOUNCEMENT;
+		}
+
+		return null;
 	}
 
 	private boolean isOwnMessage(ChatMessage event)
@@ -115,10 +147,15 @@ public class ClanSoundPlugin extends Plugin
 			.equalsIgnoreCase(Text.sanitize(local.getName()));
 	}
 
-	private void chooseSound()
+	private void saveVolume(int volume)
+	{
+		configManager.setConfiguration(ClanSoundConfig.GROUP, ClanSoundConfig.VOLUME_KEY, volume);
+	}
+
+	private void chooseSound(SoundType type)
 	{
 		List<Filepath> chosen = new Filepath.Chooser()
-			.setDialogTitle("Choose a WAV sound file")
+			.setDialogTitle("Choose a WAV sound file for: " + type.getLabel())
 			.setAcceptsFiles()
 			.addExtensionFilter("WAV audio", "wav")
 			.showDialog(panel);
@@ -129,14 +166,14 @@ public class ClanSoundPlugin extends Plugin
 		}
 
 		Filepath source = chosen.get(0);
-		executor.execute(() -> copySound(source));
+		executor.execute(() -> copySound(source, type));
 	}
 
-	private void testSound()
+	private void testSound(SoundType type)
 	{
 		executor.execute(() ->
 		{
-			if (!play())
+			if (!play(type))
 			{
 				showError("The sound could not be played. If you chose your own file, "
 					+ "try a standard WAV file.");
@@ -144,13 +181,13 @@ public class ClanSoundPlugin extends Plugin
 		});
 	}
 
-	private void copySound(Filepath source)
+	private void copySound(Filepath source, SoundType type)
 	{
 		try
 		{
 			Filepath dir = getPluginDirectory();
 			dir.createDirectories();
-			Filepath target = dir.joinSegment(SOUND_FILE_NAME);
+			Filepath target = dir.joinSegment(type.getFileName());
 
 			try (InputStream in = source.openInputStream();
 				OutputStream out = target.openOutputStream())
@@ -169,75 +206,24 @@ public class ClanSoundPlugin extends Plugin
 		{
 			if (panel != null)
 			{
-				panel.setCustomSound(true);
+				panel.setCustomSound(type, true);
 			}
 		});
 
-		if (!play())
+		if (!play(type))
 		{
 			showError("The file was saved but could not be played. "
 				+ "Try a standard WAV file.");
 		}
 	}
 
-	private void refreshStatus()
-	{
-		boolean hasSound;
-		try
-		{
-			hasSound = getPluginDirectory().joinSegment(SOUND_FILE_NAME).isFile();
-		}
-		catch (IOException e)
-		{
-			hasSound = false;
-		}
-
-		boolean found = hasSound;
-		SwingUtilities.invokeLater(() ->
-		{
-			if (panel != null)
-			{
-				panel.setCustomSound(found);
-			}
-		});
-	}
-
-	private boolean play()
-	{
-		try
-		{
-			float volume = config.volume() / 100f;
-			if (volume <= 0f)
-			{
-				return true;
-			}
-
-			float gain = (float) (20.0 * Math.log10(volume));
-			Filepath file = getPluginDirectory().joinSegment(SOUND_FILE_NAME);
-			if (file.isFile())
-			{
-				audioPlayer.play(file, gain);
-			}
-			else
-			{
-				audioPlayer.play(ClanSoundPlugin.class, DEFAULT_SOUND_PATH, gain);
-			}
-			return true;
-		}
-		catch (Exception e)
-		{
-			log.debug("Could not play the sound", e);
-			return false;
-		}
-	}
-
-	private void resetSound()
+	private void resetSound(SoundType type)
 	{
 		executor.execute(() ->
 		{
 			try
 			{
-				getPluginDirectory().joinSegment(SOUND_FILE_NAME).deleteIfExists();
+				getPluginDirectory().joinSegment(type.getFileName()).deleteIfExists();
 			}
 			catch (IOException e)
 			{
@@ -250,10 +236,64 @@ public class ClanSoundPlugin extends Plugin
 			{
 				if (panel != null)
 				{
-					panel.setCustomSound(false);
+					panel.setCustomSound(type, false);
 				}
 			});
 		});
+	}
+
+	private void refreshStatus()
+	{
+		for (SoundType type : SoundType.values())
+		{
+			boolean custom;
+			try
+			{
+				custom = getPluginDirectory().joinSegment(type.getFileName()).isFile();
+			}
+			catch (IOException e)
+			{
+				custom = false;
+			}
+
+			boolean found = custom;
+			SwingUtilities.invokeLater(() ->
+			{
+				if (panel != null)
+				{
+					panel.setCustomSound(type, found);
+				}
+			});
+		}
+	}
+
+	private boolean play(SoundType type)
+	{
+		try
+		{
+			float volume = config.volume() / 100f;
+			if (volume <= 0f)
+			{
+				return true;
+			}
+
+			float gain = (float) (20.0 * Math.log10(volume));
+			Filepath file = getPluginDirectory().joinSegment(type.getFileName());
+			if (file.isFile())
+			{
+				audioPlayer.play(file, gain);
+			}
+			else
+			{
+				audioPlayer.play(ClanSoundPlugin.class, type.getDefaultResource(), gain);
+			}
+			return true;
+		}
+		catch (Exception e)
+		{
+			log.debug("Could not play the {} sound", type, e);
+			return false;
+		}
 	}
 
 	private boolean onCooldown()
@@ -286,8 +326,8 @@ public class ClanSoundPlugin extends Plugin
 	}
 
 	@Provides
-	ClanSoundConfig provideConfig(ConfigManager configManager)
+	ClanSoundConfig provideConfig(ConfigManager manager)
 	{
-		return configManager.getConfig(ClanSoundConfig.class);
+		return manager.getConfig(ClanSoundConfig.class);
 	}
 }
